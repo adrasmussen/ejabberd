@@ -1372,6 +1372,9 @@ db_opts(Host) ->
                                       ";PORT=", (integer_to_binary(Port))/binary, Encryption/binary,
                                       ";CLIENT_CHARSET=UTF-8;">>, Timeout]
                     end;
+		pgsql ->
+		    [Type, Server, Port, DB, User, Pass, Timeout, Transport,
+		     mod_egssd:pgsql_opts(Host) ++ SSLOpts];
 		_ ->
 		    [Type, Server, Port, DB, User, Pass, Timeout, Transport, SSLOpts]
 	    end

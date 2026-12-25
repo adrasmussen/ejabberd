@@ -110,6 +110,7 @@ defmodule Ejabberd.MixProject do
     [{:cache_tab, "~> 1.0"},
      {:dialyxir, "~> 1.2", only: [:test], runtime: false},
      {:meck, "~> 1.2.0", only: [:test], runtime: false},
+     {:egssd, git: "https://github.com/adrasmussen/egssd", branch: "master", manager: :rebar3},
      {:eimp, "~> 1.0"},
      {:erlydtl, "~> 0.14.0"},
      {:ex_doc, "~> 0.31", only: [:edoc], runtime: false},
@@ -124,7 +125,7 @@ defmodule Ejabberd.MixProject do
      {:pkix, "~> 1.0"},
      {:stringprep, ">= 1.0.26"},
      {:uuid, ">= 2.0.7", hex: :uuid_erl},
-     {:xmpp, ">= 1.14.0"},
+     {:xmpp, git: "https://github.com/adrasmussen/p1_xmpp", branch: "patched/1.14.0", manager: :rebar3},
      {:yconf, ">= 1.0.22"}]
     ++ cond_deps()
   end
@@ -154,7 +155,7 @@ defmodule Ejabberd.MixProject do
                          {if_version_above(~c"25", true), {:jose, "~> 1.11.13"}},
                          {config(:lua), {:luerl, "~> 1.2.0"}},
                          {config(:mysql), {:p1_mysql, ">= 1.0.28"}},
-                         {config(:pgsql), {:p1_pgsql, ">= 1.1.38"}},
+                         {config(:pgsql), {:p1_pgsql, git: "https://github.com/adrasmussen/p1_pgsql", branch: "patched/1.1.41", manager: :rebar3}},
                          {config(:sqlite), {:sqlite3, "~> 1.1"}},
                          {config(:stun), {:stun, "~> 1.0"}}], do:
       dep

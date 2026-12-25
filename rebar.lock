@@ -1,5 +1,9 @@
 {"1.2.0",
 [{<<"cache_tab">>,{pkg,<<"cache_tab">>,<<"1.0.34">>},0},
+ {<<"egssd">>,
+  {git,"https://github.com/adrasmussen/egssd",
+       {ref,"3c54ea401659c8ea01723485cee74e979e4ae9dc"}},
+  0},
  {<<"eimp">>,{pkg,<<"eimp">>,<<"1.0.27">>},0},
  {<<"epam">>,{pkg,<<"epam">>,<<"1.0.14">>},0},
  {<<"eredis">>,{pkg,<<"eredis">>,<<"1.7.1">>},0},
@@ -16,7 +20,10 @@
  {<<"p1_acme">>,{pkg,<<"p1_acme">>,<<"1.0.32">>},0},
  {<<"p1_mysql">>,{pkg,<<"p1_mysql">>,<<"1.0.28">>},0},
  {<<"p1_oauth2">>,{pkg,<<"p1_oauth2">>,<<"0.6.14">>},0},
- {<<"p1_pgsql">>,{pkg,<<"p1_pgsql">>,<<"1.1.41">>},0},
+ {<<"p1_pgsql">>,
+  {git,"https://github.com/adrasmussen/p1_pgsql",
+       {ref,"09406f0b2a01520747764ba42d3f74ecb977da63"}},
+  0},
  {<<"p1_utils">>,{pkg,<<"p1_utils">>,<<"1.0.29">>},0},
  {<<"pkix">>,{pkg,<<"pkix">>,<<"1.0.10">>},0},
  {<<"quickrand">>,{pkg,<<"quickrand">>,<<"2.0.7">>},1},
@@ -24,7 +31,10 @@
  {<<"stringprep">>,{pkg,<<"stringprep">>,<<"1.0.34">>},0},
  {<<"stun">>,{pkg,<<"stun">>,<<"1.2.24">>},0},
  {<<"uuid">>,{pkg,<<"uuid_erl">>,<<"2.0.7">>},0},
- {<<"xmpp">>,{pkg,<<"xmpp">>,<<"1.14.0">>},0},
+ {<<"xmpp">>,
+  {git,"https://github.com/adrasmussen/p1_xmpp",
+       {ref,"d51cf2daa1fb225203a35e882775643c0b913528"}},
+  0},
  {<<"yconf">>,{pkg,<<"yconf">>,<<"1.0.23">>},0}]}.
 [
 {pkg_hash,[
@@ -45,7 +55,6 @@
  {<<"p1_acme">>, <<"1B65501C6B37344F856C0B413B6BB628503192BF93AA56E83B697B60D311577B">>},
  {<<"p1_mysql">>, <<"8CFFDFAE7B3341DCD808FB723A3FCAEEE3E55B9C971B7F75F6B0D7AF6A3151E6">>},
  {<<"p1_oauth2">>, <<"1C5F82535574DE87E2059695AC4B91F8F9AEBACBC1C80287DAE6F02552D47AEA">>},
- {<<"p1_pgsql">>, <<"B67CADB9079F809154D829A5EB5374619A60BEFD4DA112FF59A759EA723548E1">>},
  {<<"p1_utils">>, <<"E3A8621C2CF5ECDE52065B4C6650803E25FDD9462F92DEC96F29032A163CBB0D">>},
  {<<"pkix">>, <<"D3BFADF7B7CFE2A3636F1B256C9CCE5F646A07CE31E57EE527668502850765A0">>},
  {<<"quickrand">>, <<"D2BD76676A446E6A058D678444B7FDA1387B813710D1AF6D6E29BB92186C8820">>},
@@ -53,7 +62,6 @@
  {<<"stringprep">>, <<"B9D592C684E540C4CB867485742635EBC4738925BC28F411302DB883BAF44A49">>},
  {<<"stun">>, <<"62855FEAEE762C960C90FB46E276F1BB4400F22173FAC9079D116384BBD44CC6">>},
  {<<"uuid">>, <<"B2078D2CC814F53AFA52D36C91E08962C7E7373585C623F4C0EA6DFB04B2AF94">>},
- {<<"xmpp">>, <<"0372B6CE602882A7D325B1BFCC665433888B052B6B2DD35D67F75B0BFA55D107">>},
  {<<"yconf">>, <<"1AA5AC72C007B80818DED5B65F76CFC98694B07B2DA18202498EC4A4AEFE191F">>}]},
 {pkg_hash_ext,[
  {<<"cache_tab">>, <<"0DB9F317F3941C17C9F8EA8125E25EFA27BBED4CBF24A42C426FADA74C82B692">>},
@@ -73,7 +81,6 @@
  {<<"p1_acme">>, <<"917E56F82212988A67A43CBC2D4631726D94C1F6D0EEA8726AE663B8FFF3FC26">>},
  {<<"p1_mysql">>, <<"6E4D00E8ECE505BA5091C8DAB3AEFE415CF2D836FF39508344C3527B366D9919">>},
  {<<"p1_oauth2">>, <<"1FD3AC474E43722D9D5A87C6DF8D36F698ED87AF7BB81CBBB66361451D99AE8F">>},
- {<<"p1_pgsql">>, <<"26EE2ABA3D450464EDD4B3FF9DAB2C6A53FC20BBFD330A6973982B906504A172">>},
  {<<"p1_utils">>, <<"2071421CADB5B8FFF114E91D4D944F14851C332391F6E93FC5011AAD64ABE1B9">>},
  {<<"pkix">>, <<"E02164F83094CB124C41B1AB28988A615D54B9ADC38575F00F19A597A3AC5D0E">>},
  {<<"quickrand">>, <<"B8ACBF89A224BC217C3070CA8BEBC6EB236DBE7F9767993B274084EA044D35F0">>},
@@ -81,6 +88,5 @@
  {<<"stringprep">>, <<"27E78EA371881764E056FBE845D3AD304740FF5E3131BC1F38A66F0BAA8C9B47">>},
  {<<"stun">>, <<"6A0FFDC355FEDF1E26FF224DEFB8F70E2082212AE673A99798D7B275798F0C05">>},
  {<<"uuid">>, <<"4E4C5CA3461DC47C5E157ED42AA3981A053B7A186792AF972A27B14A9489324E">>},
- {<<"xmpp">>, <<"8418D5714261CC29BA2E815E06D59A466581E9DC091F9490E2783631261B9C97">>},
  {<<"yconf">>, <<"25B4DFB75328026ACAA774CF5C6FB87D48B55EEBCE630DDAA3362441DAC31437">>}]}
 ].

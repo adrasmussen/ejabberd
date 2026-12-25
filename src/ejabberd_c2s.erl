@@ -457,6 +457,7 @@ sasl_mechanisms(Mechs, #{lserver := LServer, stream_encrypted := Encrypted} = St
 	   (<<"PLAIN">>) -> true;
 	   (<<"X-OAUTH2">>) -> [ejabberd_auth_anonymous] /= ejabberd_auth:auth_modules(LServer);
 	   (<<"EXTERNAL">>) -> maps:get(tls_verify, State, false);
+	   (<<"GSSAPI">>) -> Encrypted andalso gen_mod:is_loaded(LServer, mod_egssd);
 	   (_) -> false
 	end, Mechs -- DisabledMechs),
     case ejabberd_option:auth_password_types_hidden_in_sasl1() of
@@ -490,6 +491,8 @@ check_password_fun(<<"X-OAUTH2">>, #{lserver := LServer}) ->
 		_ -> {false, ejabberd_oauth}
 	    end
     end;
+check_password_fun(<<"GSSAPI">>, #{lserver := LServer}) ->
+    mod_egssd:sasl_fun(LServer);
 check_password_fun(_Mech, #{lserver := LServer}) ->
     fun(U, AuthzId, P) ->
 	    ejabberd_auth:check_password_with_authmodule(U, AuthzId, LServer, P)
