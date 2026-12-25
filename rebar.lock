@@ -22,7 +22,7 @@
  {<<"p1_oauth2">>,{pkg,<<"p1_oauth2">>,<<"0.6.14">>},0},
  {<<"p1_pgsql">>,
   {git,"https://github.com/adrasmussen/p1_pgsql",
-       {ref,"09406f0b2a01520747764ba42d3f74ecb977da63"}},
+       {ref,"57afa94fe29d8ee17abb78899fc7554c2e2c9df2"}},
   0},
  {<<"p1_utils">>,{pkg,<<"p1_utils">>,<<"1.0.29">>},0},
  {<<"pkix">>,{pkg,<<"pkix">>,<<"1.0.10">>},0},

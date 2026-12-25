@@ -352,15 +352,13 @@ ldap_fun(Host, Server) ->
     end.
 
 %% Options for pgsql:connect/1, none unless sql_gssapi is set
--spec pgsql_opts(binary()) -> [{gssapi, fun()} | {server_name_indication, string()}].
+-spec pgsql_opts(binary()) -> [{gssapi, fun()}].
 pgsql_opts(Host) ->
     case mod_opts(Host) of
 	#{sql_gssapi := true} = Opts ->
 	    Server = ejabberd_option:sql_server(Host),
 	    Target = {hostbased, <<"postgres@", Server/binary>>},
-	    [{gssapi, fun(<<>>) -> client_start(new_client, Target, Opts) end},
-	     %% p1_pgsql has ssl compare the certificate with the IP address
-	     {server_name_indication, binary_to_list(Server)}];
+	    [{gssapi, fun(<<>>) -> client_start(new_client, Target, Opts) end}];
 	_ ->
 	    []
     end.
