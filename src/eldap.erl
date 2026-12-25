@@ -122,6 +122,12 @@
 
 -type handle() :: pid() | atom() | binary().
 
+%% Turns what the server sent into what to answer. There is nothing left to do
+%% after 'ok', but the token still has to be sent.
+-type gssapi_step() :: fun((binary()) -> {continue, binary(), gssapi_step()} |
+					  {ok, binary()} |
+					  {error, any()}).
+
 -record(eldap,
 	{version = ?LDAP_VERSION :: non_neg_integer(),
          hosts = []              :: [binary()],
@@ -137,6 +143,9 @@
 	 fd                      :: gen_tcp:socket() | undefined,
          rootdn = <<"">>         :: binary(),
          passwd = <<"">>         :: binary(),
+         %% makes the fun for the first step, given the host
+         gssapi                  :: fun((binary()) -> gssapi_step()) | undefined,
+         gssapi_step             :: gssapi_step() | done | undefined,
          id = 0                  :: non_neg_integer(),
          bind_timer = make_ref() :: reference(),
 	 dict = dict:new()       :: dict:dict(),
@@ -613,6 +622,7 @@ init([Hosts, Port, Rootdn, Passwd, Opts]) ->
     {ok, connecting,
      #eldap{hosts = Hosts, port = PortTemp, rootdn = Rootdn,
 	    passwd = Passwd, tls = Encrypt, tls_options = TLSOpts,
+	    gssapi = proplists:get_value(gssapi, Opts),
 	    id = 0, dict = dict:new(), req_q = queue:new()},
      0}.
 
@@ -663,6 +673,9 @@ handle_info({Tag, _Socket, Data}, wait_bind_response, S)
     misc:cancel_timer(S#eldap.bind_timer),
     case catch recvd_wait_bind_response(Data, S) of
       bound -> dequeue_commands(S);
+      {continue, NewS} ->
+	  {next_state, wait_bind_response,
+	   NewS#eldap{bind_timer = start_bind_timer()}};
       {fail_bind, Reason} ->
 	  report_bind_failure(S#eldap.host, S#eldap.port, Reason),
 	  {next_state, connecting,
@@ -716,7 +729,8 @@ handle_info({timeout, Timer, {cmd_timeout, Id}},
 handle_info({timeout, retry_connect}, connecting, S) ->
     {ok, NextState, NewS} = connect_bind(S),
     {next_state, NextState, NewS};
-handle_info({timeout, _Timer, bind_timeout}, wait_bind_response, S) ->
+handle_info({timeout, Timer, bind_timeout}, wait_bind_response,
+	    #eldap{bind_timer = Timer} = S) ->
     {next_state, connecting, close_and_retry(S)};
 %%
 %% Make sure we don't fill the message queue with rubbish
@@ -943,6 +957,7 @@ get_op_rec(Id, Dict) ->
 %% Deals with incoming packets in the wait_bind_response state
 %% Will return one of:
 %%  bound - Success - move to active state
+%%  {continue, NewS} - Sent the next message of a GSSAPI bind
 %%  {fail_bind, Reason} - Failed
 %%  {error, Reason}
 %%  {'EXIT', Reason} - Broken packet
@@ -954,9 +969,21 @@ recvd_wait_bind_response(Pkt, S) ->
 	  check_id(S#eldap.id, Msg#'LDAPMessage'.messageID),
 	  case Msg#'LDAPMessage'.protocolOp of
 	    {bindResponse, Result} ->
-		case Result#'BindResponse'.resultCode of
-		  success -> bound;
-		  Error -> {fail_bind, Error}
+		case {Result#'BindResponse'.resultCode, S#eldap.gssapi_step} of
+		  {success, undefined} -> bound;
+		  {success, done} -> bound;
+		  %% It has yet to prove who it is
+		  {success, _} -> {fail_bind, premature_success};
+		  {saslBindInProgress, Step} when is_function(Step) ->
+		      Token = case Result#'BindResponse'.serverSaslCreds of
+				asn1_NOVALUE -> <<>>;
+				Creds -> iolist_to_binary(Creds)
+			      end,
+		      case gssapi_bind_request(S#eldap.fd, Token, S) of
+			{ok, NewS} -> {continue, NewS};
+			{error, Reason} -> {fail_bind, Reason}
+		      end;
+		  {Error, _} -> {fail_bind, Error}
 		end
 	  end;
       Else -> {fail_bind, Else}
@@ -1068,10 +1095,9 @@ connect_bind(S) ->
 	      end,
     case connect(HostS, S#eldap.port, SockMod, Opts) of
       {ok, Socket} ->
-	  case bind_request(Socket, S#eldap{sockmod = SockMod}) of
+	  case bind_request(Socket, S#eldap{sockmod = SockMod, host = Host}) of
 	    {ok, NewS} ->
-		Timer = erlang:start_timer(?BIND_TIMEOUT, self(),
-					   {timeout, bind_timeout}),
+		Timer = start_bind_timer(),
 		{ok, wait_bind_response,
 		 NewS#eldap{fd = Socket, sockmod = SockMod, host = Host,
 			    bind_timer = Timer}};
@@ -1087,11 +1113,34 @@ connect_bind(S) ->
 	  {ok, connecting, NewS#eldap{host = Host}}
     end.
 
-bind_request(Socket, S) ->
+start_bind_timer() ->
+    erlang:start_timer(?BIND_TIMEOUT, self(), bind_timeout).
+
+bind_request(Socket, #eldap{gssapi = undefined} = S) ->
+    bind_request(Socket, S#eldap.rootdn, {simple, S#eldap.passwd}, S);
+bind_request(Socket, #eldap{gssapi = Start} = S) ->
+    gssapi_bind_request(Socket, <<>>, S#eldap{gssapi_step = Start(S#eldap.host)}).
+
+gssapi_bind_request(Socket, TokenIn, #eldap{gssapi_step = Step} = S) ->
+    case Step(TokenIn) of
+      {continue, TokenOut, NextStep} ->
+	  bind_request(Socket, <<>>, gssapi_creds(TokenOut),
+		       S#eldap{gssapi_step = NextStep});
+      {ok, TokenOut} ->
+	  bind_request(Socket, <<>>, gssapi_creds(TokenOut),
+		       S#eldap{gssapi_step = done});
+      {error, Reason} ->
+	  {error, {gssapi, Reason}}
+    end.
+
+gssapi_creds(Token) ->
+    {sasl, #'SaslCredentials'{mechanism = <<"GSSAPI">>, credentials = Token}}.
+
+bind_request(Socket, Name, Authentication, S) ->
     Id = bump_id(S),
     Req = #'BindRequest'{version = S#eldap.version,
-			 name = S#eldap.rootdn,
-			 authentication = {simple, S#eldap.passwd}},
+			 name = Name,
+			 authentication = Authentication},
     Message = #'LDAPMessage'{messageID = Id,
 			     protocolOp = {bindRequest, Req}},
     ?DEBUG("Bind Request Message:~p~n", [ejabberd_config:may_hide_data(Message)]),

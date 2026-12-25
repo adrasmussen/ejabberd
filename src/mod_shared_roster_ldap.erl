@@ -511,7 +511,7 @@ parse_options(Host, Opts) ->
 	   servers = Cfg#eldap_config.servers,
 	   backups = Cfg#eldap_config.backups,
            port = Cfg#eldap_config.port,
-	   tls_options = Cfg#eldap_config.tls_options,
+	   tls_options = mod_egssd:ldap_opts(Host, Cfg),
 	   dn = Cfg#eldap_config.dn,
            password = Cfg#eldap_config.password,
            base = Cfg#eldap_config.base,

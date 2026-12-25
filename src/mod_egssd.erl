@@ -1,10 +1,10 @@
 %%%-------------------------------------------------------------------
-%%% Kerberos by way of egssd: its settings, and the two places in which
-%%% ejabberd itself speaks GSSAPI, SASL with clients and logging in to
-%%% PostgreSQL. For passwords see ejabberd_auth_egssd.
+%%% Kerberos by way of egssd: its settings, and the three places in which
+%%% ejabberd itself speaks GSSAPI, SASL with clients and logging in to LDAP
+%%% and PostgreSQL. For passwords see ejabberd_auth_egssd.
 %%%
-%%% Neither xmpp nor p1_pgsql know about egssd. They get a fun that turns what
-%%% the peer sent into what to answer and another fun, until it's over.
+%%% None of xmpp, eldap and p1_pgsql know about egssd. They get a fun that turns
+%%% what the peer sent into what to answer and another fun, until it's over.
 %%%-------------------------------------------------------------------
 
 -module(mod_egssd).
@@ -15,26 +15,20 @@
 -export([start/2, stop/1, reload/3, depends/2, mod_opt_type/1, mod_options/1, mod_doc/0]).
 %% For everyone who wants to use the functions in egssd
 -export([opts/1]).
-%% ejabberd_c2s and ejabberd_sql
--export([sasl_fun/1, pgsql_opts/1]).
+%% ejabberd_c2s, ejabberd_sql, and everyone who uses eldap_pool
+-export([sasl_fun/1, pgsql_opts/1, ldap_opts/2]).
 
 -include("logger.hrl").
 -include("translate.hrl").
+-include("eldap.hrl").
 
 %%%===================================================================
 %%% gen_mod
 %%%===================================================================
 start(Host, _Opts) ->
-    case ldap_uid(Host) of
-	{ok, _} ->
-	    case application:ensure_all_started(egssd) of
-		{ok, _} -> warn(Host);
-		{error, _} = Error -> Error
-	    end;
-	{error, _} = Error ->
-	    ?ERROR_MSG("mod_egssd: ldap_uids for ~ts has to be a single "
-		       "attribute, without a format", [Host]),
-	    Error
+    case application:ensure_all_started(egssd) of
+	{ok, _} -> warn(Host);
+	{error, _} = Error -> Error
     end.
 
 %% Other hosts may be using it, and it does nothing by itself
@@ -50,8 +44,7 @@ mod_opt_type(client_principal) -> principal();
 mod_opt_type(realm) -> econf:non_empty(econf:binary());
 mod_opt_type(ldap_principal) -> principal();
 mod_opt_type(sql_gssapi) -> econf:bool();
-mod_opt_type(user_class) -> econf:non_empty(econf:binary());
-mod_opt_type(group_class) -> econf:non_empty(econf:binary());
+mod_opt_type(group_filter) -> econf:ldap_filter();
 mod_opt_type(group_attr) -> econf:non_empty(econf:binary());
 mod_opt_type(member_attr) -> econf:non_empty(econf:binary());
 mod_opt_type(member_type) -> econf:enum([dn, name]).
@@ -65,8 +58,7 @@ mod_options(_Host) ->
      {realm, undefined},
      {ldap_principal, undefined},
      {sql_gssapi, false},
-     {user_class, undefined},
-     {group_class, undefined},
+     {group_filter, undefined},
      {group_attr, undefined},
      {member_attr, undefined},
      {member_type, undefined}].
@@ -75,11 +67,19 @@ mod_doc() ->
     #{desc =>
 	  [?T("Kerberos authentication, by way of egssd: the SASL mechanism "
 	      "GSSAPI for clients that use TLS, with any 'auth_method', "
-	      "passwords and users with 'auth_method: egssd', "
-	      "and GSSAPI for connections to PostgreSQL."), "",
-	   ?T("The directory is the one in the toplevel options 'ldap_servers', "
-	      "'ldap_base' and so on. Certificates are always verified, and "
-	      "'ldap_rootdn' and 'ldap_password' are not used.")],
+	      "passwords with 'auth_method: egssd', "
+	      "and GSSAPI for connections to LDAP and PostgreSQL."), "",
+	   ?T("There is only one directory, that of the toplevel options "
+	      "'ldap_servers', 'ldap_base', 'ldap_uids', 'ldap_filter' and so on. "
+	      "With a 'client_principal', everything in ejabberd that uses LDAP, "
+	      "such as 'mod_vcard' and 'mod_shared_roster_ldap', connects as that, "
+	      "unless there is an 'ldap_rootdn'. These connections "
+	      "always verify certificates, whatever 'ldap_tls_verify' says, with "
+	      "'ldap_tls_cacertfile' or else 'ca_file'."), "",
+	   ?T("A toplevel 'ldap_filter' that only matches users, such as "
+	      "'(objectClass=inetOrgPerson)', hides the groups from "
+	      "'mod_shared_roster_ldap', which inherits it. Give that module an "
+	      "'ldap_filter' of its own, such as '(objectClass=*)'.")],
       opts =>
 	  [{server_principal,
 	    #{value => ?T("Principal"),
@@ -102,21 +102,20 @@ mod_doc() ->
 			 "GSSAPI is refused. This proves who the server is, but does not "
 			 "protect the connection: use 'sql_ssl' and 'sql_ssl_verify'. "
 			 "The default is 'false'.")}},
-	   {user_class,
-	    #{value => ?T("ObjectClass"),
-	      desc => ?T("What a user is to the directory. The default is 'posixAccount'.")}},
-	   {group_class,
-	    #{value => ?T("ObjectClass"),
-	      desc => ?T("What a group is to the directory. The default is 'groupOfNames'.")}},
+	   {group_filter,
+	    #{value => ?T("Filter"),
+	      desc => ?T("What a group is to the directory, as 'ldap_filter' is for users. "
+			 "The default is '(objectClass=posixGroup)'. This and the options "
+			 "below are for modules that ask egssd about groups.")}},
 	   {group_attr,
 	    #{value => ?T("Attribute"),
 	      desc => ?T("Where a group has its name. The default is 'cn'.")}},
 	   {member_attr,
 	    #{value => ?T("Attribute"),
-	      desc => ?T("Where a group has its members. The default is 'member'.")}},
+	      desc => ?T("Where a group has its members. The default is 'memberUid'.")}},
 	   {member_type,
 	    #{value => "dn | name",
-	      desc => ?T("What a group has for members. The default is 'dn'.")}}],
+	      desc => ?T("What a group has for members. The default is 'name'.")}}],
       example =>
 	  ["auth_method: [egssd]",
 	   "ldap_servers: [ldap.example.com]",
@@ -151,7 +150,12 @@ mod_opts(Host) ->
     end.
 
 ldap(Host, Opt) ->
-    {ok, Uid} = ldap_uid(Host),
+    case ldap_users(Host) of
+	{{ok, Uid}, Filter} -> ldap(Host, Uid, Filter, Opt);
+	{error, _} -> undefined
+    end.
+
+ldap(Host, Uid, Filter, Opt) ->
     defined(#{hosts => ejabberd_option:ldap_servers(Host) ++ ejabberd_option:ldap_backups(Host),
 	      port => ejabberd_option:ldap_port(Host),
 	      tls => tls(Host),
@@ -159,8 +163,8 @@ ldap(Host, Opt) ->
 	      base => ejabberd_option:ldap_base(Host),
 	      service => Opt(ldap_principal),
 	      user_attr => Uid,
-	      user_class => Opt(user_class),
-	      group_class => Opt(group_class),
+	      user_filter => Filter,
+	      group_filter => Opt(group_filter),
 	      group_attr => Opt(group_attr),
 	      member_attr => Opt(member_attr),
 	      member_type => Opt(member_type)}).
@@ -176,26 +180,51 @@ tls(Host) ->
 %% tell if they did. It is of no consequence here: we always verify.
 tls_opts(Host) ->
     [{Key, Value}
-     || {Key, Value} <- [{cacertfile, ejabberd_option:ldap_tls_cacertfile(Host)},
+     || {Key, Value} <- [{cacertfile, cacertfile(ejabberd_option:ldap_tls_cacertfile(Host))},
 			 {certfile, ejabberd_option:ldap_tls_certfile(Host)},
 			 {depth, ejabberd_option:ldap_tls_depth(Host)}],
 	Value /= undefined].
 
-ldap_uid(Host) ->
-    case ejabberd_option:ldap_uids(Host) of
-	[{Uid, <<"%u">>}] -> {ok, Uid};
-	[{Uid}] -> {ok, Uid};
-	Other -> {error, {unsupported, {ldap_uids, Other}}}
+cacertfile(undefined) -> ejabberd_option:ca_file();
+cacertfile(File) -> File.
+
+%% The filter that finds the users that ejabberd finds too, or none if there is
+%% no way to tell egssd
+ldap_users(Host) ->
+    Uid = case ejabberd_option:ldap_uids(Host) of
+	      [{Attr, <<"%u">>}] -> {ok, Attr};
+	      [{Attr}] -> {ok, Attr};
+	      _ -> {error, ldap_uids}
+	  end,
+    Filter = ejabberd_option:ldap_filter(Host),
+    case {Uid, binary:match(Filter, <<"%u">>)} of
+	{{ok, _}, nomatch} when Filter == <<>> -> {Uid, undefined};
+	{{ok, _}, nomatch} -> {Uid, Filter};
+	{{ok, _}, _} -> {error, ldap_filter};
+	{Error, _} -> Error
     end.
 
 defined(Map) ->
     maps:filter(fun(_, Value) -> Value /= undefined end, Map).
 
 warn(Host) ->
-    case {tls(Host), ejabberd_option:ldap_base(Host)} of
-	{none, Base} when Base /= <<>> ->
+    case {ejabberd_option:ldap_encrypt(Host), ejabberd_option:ldap_base(Host)} of
+	{_, <<>>} ->
+	    ok;
+	{none, _} ->
 	    ?WARNING_MSG("mod_egssd: ldap_encrypt is none for ~ts, anyone on "
 			 "the network can forge what LDAP says", [Host]);
+	{starttls, _} ->
+	    ?WARNING_MSG("mod_egssd: ldap_encrypt is starttls for ~ts, which "
+			 "egssd supports but ejabberd's own LDAP client doesn't: "
+			 "that one doesn't encrypt anything. Use tls instead", [Host]);
+	{tls, _} ->
+	    ok
+    end,
+    case ldap_users(Host) of
+	{error, Option} ->
+	    ?WARNING_MSG("mod_egssd: ~ts for ~ts is too complicated for egssd, "
+			 "which won't look for groups", [Option, Host]);
 	_ ->
 	    ok
     end.
@@ -291,8 +320,36 @@ check_ban(User, Host) ->
     end.
 
 %%%===================================================================
-%%% PostgreSQL
+%%% LDAP and PostgreSQL
 %%%===================================================================
+
+%% The tls_options for eldap_pool, with GSSAPI instead of an anonymous bind if
+%% there is a client_principal
+-spec ldap_opts(binary(), eldap_config()) -> tlsopts().
+ldap_opts(Host, #eldap_config{dn = <<>>, tls_options = TLSOpts}) ->
+    case mod_opts(Host) of
+	#{client_principal := Client} when Client /= undefined ->
+	    CAFile = cacertfile(proplists:get_value(tls_cacertfile, TLSOpts)),
+	    %% The first one counts
+	    [{gssapi, fun(Server) -> ldap_fun(Host, Server) end},
+	     {tls_verify, hard}, {tls_cacertfile, CAFile} | TLSOpts];
+	_ ->
+	    TLSOpts
+    end;
+ldap_opts(_Host, #eldap_config{tls_options = TLSOpts}) ->
+    TLSOpts.
+
+ldap_fun(Host, Server) ->
+    fun(<<>>) ->
+	    case mod_opts(Host) of
+		#{ldap_principal := undefined} = Opts ->
+		    client_start(new_sasl_client, {hostbased, <<"ldap@", Server/binary>>}, Opts);
+		#{ldap_principal := Target} = Opts ->
+		    client_start(new_sasl_client, Target, Opts);
+		undefined ->
+		    {error, not_configured}
+	    end
+    end.
 
 %% Options for pgsql:connect/1, none unless sql_gssapi is set
 -spec pgsql_opts(binary()) -> [{gssapi, fun()} | {server_name_indication, string()}].
@@ -301,29 +358,29 @@ pgsql_opts(Host) ->
 	#{sql_gssapi := true} = Opts ->
 	    Server = ejabberd_option:sql_server(Host),
 	    Target = {hostbased, <<"postgres@", Server/binary>>},
-	    [{gssapi, fun(<<>>) -> pgsql_start(Target, Opts) end},
+	    [{gssapi, fun(<<>>) -> client_start(new_client, Target, Opts) end},
 	     %% p1_pgsql has ssl compare the certificate with the IP address
 	     {server_name_indication, binary_to_list(Server)}];
 	_ ->
 	    []
     end.
 
-pgsql_start(Target, Opts) ->
+client_start(New, Target, Opts) ->
     %% Too early for start/2 to have done this
     case application:ensure_all_started(egssd) of
 	{ok, _} ->
-	    case egssd:new_client(Target, defined(maps:with([client_principal], Opts))) of
-		{ok, Context} -> pgsql_step(Context, <<>>);
+	    case egssd:New(Target, defined(maps:with([client_principal], Opts))) of
+		{ok, Context} -> client_step(Context, <<>>);
 		{error, _} = Error -> Error
 	    end;
 	{error, _} = Error ->
 	    Error
     end.
 
-pgsql_step(Context, ServerIn) ->
+client_step(Context, ServerIn) ->
     case egssd:step(Context, ServerIn) of
 	{continue, ClientOut} ->
-	    {continue, ClientOut, fun(Next) -> pgsql_step(Context, Next) end};
+	    {continue, ClientOut, fun(Next) -> client_step(Context, Next) end};
 	{ok, _, ClientOut} ->
 	    {ok, ClientOut};
 	{error, _} = Error ->

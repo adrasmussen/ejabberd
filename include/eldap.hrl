@@ -47,7 +47,8 @@
 		    {tls_certfile, binary() | undefined} |
                     {tls_cacertfile, binary() | undefined} |
                     {tls_depth, non_neg_integer() | undefined} |
-                    {tls_verify, hard | soft | false}].
+                    {tls_verify, hard | soft | false} |
+                    {gssapi, fun((binary()) -> fun())}].
 
 -record(eldap_config, {servers = [] :: [binary()],
                        backups = [] :: [binary()],
