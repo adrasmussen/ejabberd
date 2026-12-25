@@ -2,7 +2,7 @@
 [{<<"cache_tab">>,{pkg,<<"cache_tab">>,<<"1.0.34">>},0},
  {<<"egssd">>,
   {git,"https://github.com/adrasmussen/egssd",
-       {ref,"28243547cf78b4a09e3f0eb0de042cb283f8f809"}},
+       {ref,"72a602a1bc55054d95a0532a6dae82bff0c37eaa"}},
   0},
  {<<"eimp">>,{pkg,<<"eimp">>,<<"1.0.27">>},0},
  {<<"epam">>,{pkg,<<"epam">>,<<"1.0.14">>},0},

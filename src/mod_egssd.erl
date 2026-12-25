@@ -40,6 +40,7 @@ reload(Host, _NewOpts, _OldOpts) -> warn(Host).
 depends(_Host, _Opts) -> [].
 
 mod_opt_type(server_principal) -> principal();
+%% Ignored, but it was there once
 mod_opt_type(client_principal) -> principal();
 mod_opt_type(realm) -> econf:non_empty(econf:binary());
 mod_opt_type(ldap_principal) -> principal();
@@ -71,8 +72,9 @@ mod_doc() ->
 	      "and GSSAPI for connections to LDAP and PostgreSQL."), "",
 	   ?T("There is only one directory, that of the toplevel options "
 	      "'ldap_servers', 'ldap_base', 'ldap_uids', 'ldap_filter' and so on. "
-	      "With a 'client_principal', everything in ejabberd that uses LDAP, "
-	      "such as 'mod_vcard' and 'mod_shared_roster_ldap', connects as that, "
+	      "Everything in ejabberd that uses LDAP, "
+	      "such as 'mod_vcard' and 'mod_shared_roster_ldap', connects as "
+	      "whoever gssproxy says we are, "
 	      "unless there is an 'ldap_rootdn'. These connections "
 	      "always verify certificates, whatever 'ldap_tls_verify' says, with "
 	      "'ldap_tls_cacertfile' or else 'ca_file'."), "",
@@ -84,9 +86,6 @@ mod_doc() ->
 	  [{server_principal,
 	    #{value => ?T("Principal"),
 	      desc => ?T("Who we are to our users, with the realm.")}},
-	   {client_principal,
-	    #{value => ?T("Principal"),
-	      desc => ?T("Who we are to the LDAP and PostgreSQL servers, with the realm.")}},
 	   {realm,
 	    #{value => ?T("Realm"),
 	      desc => ?T("Where our users are. The default is the realm of 'server_principal'.")}},
@@ -95,7 +94,7 @@ mod_doc() ->
 	      desc => ?T("Who the LDAP server is, if not ldap/hostname.")}},
 	   {sql_gssapi,
 	    #{value => "true | false",
-	      desc => ?T("Whether to log in to PostgreSQL as 'client_principal', with "
+	      desc => ?T("Whether to log in to PostgreSQL with GSSAPI, with "
 			 "the role in 'sql_username'. The server has to be "
 			 "postgres/hostname, for the hostname in 'sql_server'. "
 			 "'sql_password' is not used, and a server that doesn't ask for "
@@ -123,8 +122,7 @@ mod_doc() ->
 	   "ldap_base: \"dc=example,dc=com\"",
 	   "modules:",
 	   "  mod_egssd:",
-	   "    server_principal: xmpp/chat.example.com@EXAMPLE.COM",
-	   "    client_principal: svc-ejabberd@EXAMPLE.COM"]}.
+	   "    server_principal: xmpp/chat.example.com@EXAMPLE.COM"]}.
 
 %%%===================================================================
 %%% Settings
@@ -137,7 +135,6 @@ opts(Host) ->
     #{} = ModOpts = mod_opts(Host),
     Opt = fun(Key) -> gen_mod:get_opt(Key, ModOpts) end,
     defined(#{server_principal => Opt(server_principal),
-	      client_principal => Opt(client_principal),
 	      realm => Opt(realm),
 	      ldap => ldap(Host, Opt)}).
 
@@ -208,6 +205,13 @@ defined(Map) ->
     maps:filter(fun(_, Value) -> Value /= undefined end, Map).
 
 warn(Host) ->
+    case mod_opts(Host) of
+	#{client_principal := undefined} ->
+	    ok;
+	#{} ->
+	    ?WARNING_MSG("mod_egssd: client_principal for ~ts is ignored, "
+			 "gssproxy decides who we are", [Host])
+    end,
     case {ejabberd_option:ldap_encrypt(Host), ejabberd_option:ldap_base(Host)} of
 	{_, <<>>} ->
 	    ok;
@@ -323,17 +327,16 @@ check_ban(User, Host) ->
 %%% LDAP and PostgreSQL
 %%%===================================================================
 
-%% The tls_options for eldap_pool, with GSSAPI instead of an anonymous bind if
-%% there is a client_principal
+%% The tls_options for eldap_pool, with GSSAPI instead of an anonymous bind
 -spec ldap_opts(binary(), eldap_config()) -> tlsopts().
 ldap_opts(Host, #eldap_config{dn = <<>>, tls_options = TLSOpts}) ->
     case mod_opts(Host) of
-	#{client_principal := Client} when Client /= undefined ->
+	#{} ->
 	    CAFile = cacertfile(proplists:get_value(tls_cacertfile, TLSOpts)),
 	    %% The first one counts
 	    [{gssapi, fun(Server) -> ldap_fun(Host, Server) end},
 	     {tls_verify, hard}, {tls_cacertfile, CAFile} | TLSOpts];
-	_ ->
+	undefined ->
 	    TLSOpts
     end;
 ldap_opts(_Host, #eldap_config{tls_options = TLSOpts}) ->
@@ -342,10 +345,10 @@ ldap_opts(_Host, #eldap_config{tls_options = TLSOpts}) ->
 ldap_fun(Host, Server) ->
     fun(<<>>) ->
 	    case mod_opts(Host) of
-		#{ldap_principal := undefined} = Opts ->
-		    client_start(new_sasl_client, {hostbased, <<"ldap@", Server/binary>>}, Opts);
-		#{ldap_principal := Target} = Opts ->
-		    client_start(new_sasl_client, Target, Opts);
+		#{ldap_principal := undefined} ->
+		    client_start(new_sasl_client, {hostbased, <<"ldap@", Server/binary>>});
+		#{ldap_principal := Target} ->
+		    client_start(new_sasl_client, Target);
 		undefined ->
 		    {error, not_configured}
 	    end
@@ -355,19 +358,19 @@ ldap_fun(Host, Server) ->
 -spec pgsql_opts(binary()) -> [{gssapi, fun()}].
 pgsql_opts(Host) ->
     case mod_opts(Host) of
-	#{sql_gssapi := true} = Opts ->
+	#{sql_gssapi := true} ->
 	    Server = ejabberd_option:sql_server(Host),
 	    Target = {hostbased, <<"postgres@", Server/binary>>},
-	    [{gssapi, fun(<<>>) -> client_start(new_client, Target, Opts) end}];
+	    [{gssapi, fun(<<>>) -> client_start(new_client, Target) end}];
 	_ ->
 	    []
     end.
 
-client_start(New, Target, Opts) ->
+client_start(New, Target) ->
     %% Too early for start/2 to have done this
     case application:ensure_all_started(egssd) of
 	{ok, _} ->
-	    case egssd:New(Target, defined(maps:with([client_principal], Opts))) of
+	    case egssd:New(Target) of
 		{ok, Context} -> client_step(Context, <<>>);
 		{error, _} = Error -> Error
 	    end;
