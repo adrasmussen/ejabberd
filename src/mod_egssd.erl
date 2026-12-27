@@ -5,6 +5,9 @@
 %%%
 %%% None of xmpp, eldap and p1_pgsql know about egssd. They get a fun that turns
 %%% what the peer sent into what to answer and another fun, until it's over.
+%%%
+%%% It also keeps some resources for services that act for our users, such as
+%%% game servers. See managed_resources.
 %%%-------------------------------------------------------------------
 
 -module(mod_egssd).
@@ -15,9 +18,14 @@
 -export([start/2, stop/1, reload/3, depends/2, mod_opt_type/1, mod_options/1, mod_doc/0]).
 %% For everyone who wants to use the functions in egssd
 -export([opts/1]).
+%% econf
+-export([format_error/1]).
 %% ejabberd_c2s, ejabberd_sql, and everyone who uses eldap_pool
 -export([sasl_fun/1, pgsql_opts/1, ldap_opts/2]).
+%% hooks
+-export([c2s_auth_result/3, c2s_handle_bind/1, c2s_unbinded_packet/2, c2s_handle_sasl2_inline/1]).
 
+-include_lib("xmpp/include/xmpp.hrl").
 -include("logger.hrl").
 -include("translate.hrl").
 -include("eldap.hrl").
@@ -27,8 +35,15 @@
 %%%===================================================================
 start(Host, _Opts) ->
     case application:ensure_all_started(egssd) of
-	{ok, _} -> warn(Host);
-	{error, _} = Error -> Error
+	{ok, _} ->
+	    warn(Host),
+	    %% Before everyone else who has something to do there
+	    {ok, [{hook, c2s_auth_result, c2s_auth_result, 5},
+		  {hook, c2s_handle_bind, c2s_handle_bind, 5},
+		  {hook, c2s_unbinded_packet, c2s_unbinded_packet, 5},
+		  {hook, c2s_handle_sasl2_inline, c2s_handle_sasl2_inline, 5}]};
+	{error, _} = Error ->
+	    Error
     end.
 
 %% Other hosts may be using it, and it does nothing by itself
@@ -48,7 +63,26 @@ mod_opt_type(sql_gssapi) -> econf:bool();
 mod_opt_type(group_filter) -> econf:ldap_filter();
 mod_opt_type(group_attr) -> econf:non_empty(econf:binary());
 mod_opt_type(member_attr) -> econf:non_empty(econf:binary());
-mod_opt_type(member_type) -> econf:enum([dn, name]).
+mod_opt_type(member_type) -> econf:enum([dn, name]);
+mod_opt_type(managed_resources) ->
+    econf:and_then(
+      econf:map(
+	econf:and_then(econf:non_empty(econf:resource()), fun string:casefold/1),
+	principal(),
+	[unique, {return, map}]),
+      fun(Managed) ->
+	      Prefixes = maps:keys(Managed),
+	      case [{A, B} || A <- Prefixes, B <- Prefixes, A /= B, starts_with(B, A)] of
+		  [] -> Managed;
+		  [{A, B} | _] ->
+		      econf:fail({external_module_error, ?MODULE, {prefix_overlap, A, B}})
+	      end
+      end).
+
+format_error({prefix_overlap, A, B}) ->
+    lists:flatten(
+      io_lib:format("Resources that start with '~ts' also start with '~ts', "
+		    "and can only have one principal", [B, A])).
 
 principal() -> econf:binary("^[^@]+@[^@]+$").
 
@@ -62,7 +96,8 @@ mod_options(_Host) ->
      {group_filter, undefined},
      {group_attr, undefined},
      {member_attr, undefined},
-     {member_type, undefined}].
+     {member_type, undefined},
+     {managed_resources, #{}}].
 
 mod_doc() ->
     #{desc =>
@@ -114,7 +149,19 @@ mod_doc() ->
 	      desc => ?T("Where a group has its members. The default is 'memberUid'.")}},
 	   {member_type,
 	    #{value => "dn | name",
-	      desc => ?T("What a group has for members. The default is 'name'.")}}],
+	      desc => ?T("What a group has for members. The default is 'name'.")}},
+	   {managed_resources,
+	    #{value => "{Prefix: Principal}",
+	      desc => ?T("Resources that belong to services, such as game servers, "
+			 "that log in for our users: with GSSAPI as themselves, and "
+			 "with the JID of the user as the authorization identity. "
+			 "'palworld' stands for every resource that starts with it, "
+			 "in upper or lower case, so for 'palworld.world0' and "
+			 "'palworldish' too. No entry can start with another one. "
+			 "Nobody but the "
+			 "principal can use these resources. The principal can act for "
+			 "every user that exists, but not with any other resource. "
+			 "The default is not to have any.")}}],
       example =>
 	  ["auth_method: [egssd]",
 	   "ldap_servers: [ldap.example.com]",
@@ -122,7 +169,9 @@ mod_doc() ->
 	   "ldap_base: \"dc=example,dc=com\"",
 	   "modules:",
 	   "  mod_egssd:",
-	   "    server_principal: xmpp/chat.example.com@EXAMPLE.COM"]}.
+	   "    server_principal: xmpp/chat.example.com@EXAMPLE.COM",
+	   "    managed_resources:",
+	   "      palworld: palworld/games.example.com@EXAMPLE.COM"]}.
 
 %%%===================================================================
 %%% Settings
@@ -261,8 +310,8 @@ sasl_step(Context, ClientIn) ->
     case egssd:step(Context, ClientIn) of
 	{continue, ServerOut} ->
 	    {continue, ServerOut, fun(Next) -> sasl_step(Context, Next) end};
-	{ok, #{identity := User}, <<>>} ->
-	    {ok, User, ejabberd_auth_egssd};
+	{ok, #{peer := Peer, identity := {Role, User}}, <<>>} ->
+	    {ok, User, ejabberd_auth_egssd, {?MODULE, Role, Peer}};
 	{error, Reason} ->
 	    {error, explain(Reason)}
     end.
@@ -273,6 +322,8 @@ explain({unauthorized, {banned, Reason}}) ->
     {'account-disabled', Reason};
 explain({unauthorized, authzid}) ->
     {'invalid-authzid', <<"Not allowed to act as someone else">>};
+explain({unauthorized, no_such_user}) ->
+    {'invalid-authzid', <<"No such user">>};
 explain({unauthorized, _}) ->
     {'not-authorized', <<"Not a user of this server">>};
 explain({sasl, _}) ->
@@ -284,17 +335,31 @@ explain(Reason) ->
     ?WARNING_MSG("GSSAPI authentication failed: ~p", [Reason]),
     {'not-authorized', <<"GSSAPI authentication failed">>}.
 
+%% Users may be themselves, and services may be any user
 authorize(Peer, AuthzId, Host, Opts) ->
     SameUser = egssd:same_user(realm(Opts)),
-    case SameUser(Peer, localpart(AuthzId, Host)) of
+    Wanted = localpart(AuthzId, Host),
+    case SameUser(Peer, Wanted) of
 	{ok, User} ->
 	    %% Kerberos has Alice and alice, XMPP doesn't
 	    case jid:nodeprep(User) of
-		User -> check_ban(User, Host);
+		User -> check_ban(self, User, Host);
 		_ -> {error, not_a_localpart}
 	    end;
 	{error, _} = Error ->
-	    Error
+	    case lists:member(Peer, maps:values(managed_resources(Host))) of
+		true -> authorize_service(jid:nodeprep(Wanted), Host);
+		false -> Error
+	    end
+    end.
+
+authorize_service(User, _Host) when User == error; User == <<>> ->
+    {error, authzid};
+authorize_service(User, Host) ->
+    %% Whoever has a ticket exists, but this is just a name
+    case ejabberd_auth:user_exists(User, Host) of
+	true -> check_ban(service, User, Host);
+	false -> {error, no_such_user}
     end.
 
 realm(#{realm := Realm}) -> Realm;
@@ -314,13 +379,118 @@ localpart(AuthzId, Host) ->
     end.
 
 %% ejabberd_auth does this when checking a password, but there isn't one here
-check_ban(User, Host) ->
+check_ban(Role, User, Host) ->
     case mod_admin_extra:get_ban_details(User, Host) of
 	[] ->
-	    {ok, User};
+	    {ok, {Role, User}};
 	Details ->
 	    Reason = proplists:get_value("reason", Details, <<>>),
 	    {error, {banned, <<"Account is banned: ", Reason/binary>>}}
+    end.
+
+%%%===================================================================
+%%% Managed resources
+%%%
+%%% A hook that crashes is skipped, which would let everyone in. So there is
+%%% nothing in here that could.
+%%%===================================================================
+
+%% egssd_peer is who a client is to Kerberos, and whether that is the user (self)
+%% or someone who acts for the user (service). Those who logged in any other way
+%% don't have it. This has to remove it too, since a stream can start over with
+%% someone else if SASL2 fails late.
+c2s_auth_result(#{sasl_mech := <<"GSSAPI">>, lserver := LServer,
+		  sasl2_extra_auth_info := {?MODULE, Role, Peer}} = State, true, User) ->
+    case Role of
+	service -> ?INFO_MSG("~ts acts for ~ts@~ts", [Peer, User, LServer]);
+	self -> ok
+    end,
+    State#{egssd_peer => {Role, Peer}};
+c2s_auth_result(State, true, _User) ->
+    maps:remove(egssd_peer, State);
+c2s_auth_result(State, _Failure, _User) ->
+    State.
+
+c2s_handle_bind({R, {ok, #{lang := Lang} = State}} = Acc) ->
+    %% With Bind 2 nobody did this yet
+    case jid:resourceprep(R) of
+	error ->
+	    {R, {error, xmpp:err_jid_malformed(), State}};
+	Resource ->
+	    case may_use(Resource, State) of
+		true -> Acc;
+		false -> {R, {error, xmpp:err_not_allowed(refusal(), Lang), State}}
+	    end
+    end;
+c2s_handle_bind(Acc) ->
+    Acc.
+
+%% To resume a session is to have its resource
+c2s_unbinded_packet(State, #sm_resume{} = Resume) ->
+    case may_resume(Resume, State) of
+	true -> State;
+	false -> {stop, ejabberd_c2s:send(State, resume_refusal(Resume, State))}
+    end;
+c2s_unbinded_packet(State, _Pkt) ->
+    State.
+
+c2s_handle_sasl2_inline({State, Els, Results}) ->
+    Els1 = allowed_inline(Els, State),
+    case lists:keytake(sm_resume, 1, Els1) of
+	{value, Resume, Els2} ->
+	    case may_resume(Resume, State) of
+		true -> {State, Els1, Results};
+		false -> {State, Els2, [resume_refusal(Resume, State) | Results]}
+	    end;
+	false ->
+	    {State, Els1, Results}
+    end.
+
+%% The rest has ways to get a token or to set a password, and with these a
+%% service could come back as the user
+allowed_inline(Els, #{egssd_peer := {service, _}}) ->
+    [El || El <- Els, is_record(El, bind2_bind) orelse is_record(El, sm_resume)];
+allowed_inline(Els, _State) ->
+    Els.
+
+may_resume(#sm_resume{previd = PrevID}, State) ->
+    case mod_stream_mgmt:decode_id(PrevID) of
+	{ok, {Resource, _}} -> may_use(Resource, State);
+	%% mod_stream_mgmt knows what to say to that
+	error -> true
+    end.
+
+resume_refusal(#sm_resume{xmlns = Xmlns}, #{lang := Lang}) ->
+    #sm_failed{reason = 'not-allowed', text = xmpp:mk_text(refusal(), Lang), xmlns = Xmlns}.
+
+refusal() ->
+    ?T("This resource is reserved").
+
+%% Managed resources are for their principal, and the others are for the user.
+%% An empty one is one of the others: we are to make something up.
+may_use(Resource, #{lserver := LServer} = State) ->
+    Owner = owner(string:casefold(Resource), managed_resources(LServer)),
+    case {Owner, maps:get(egssd_peer, State, undefined)} of
+	{none, {service, _}} -> false;
+	{none, _} -> true;
+	{Principal, {_, Principal}} -> true;
+	{_, _} -> false
+    end.
+
+%% There is at most one, see mod_opt_type/1
+owner(Resource, Managed) ->
+    case [Principal || {Prefix, Principal} <- maps:to_list(Managed), starts_with(Resource, Prefix)] of
+	[Principal | _] -> Principal;
+	[] -> none
+    end.
+
+starts_with(Text, Prefix) ->
+    binary:longest_common_prefix([Text, Prefix]) == byte_size(Prefix).
+
+managed_resources(Host) ->
+    case mod_opts(Host) of
+	#{managed_resources := Managed} -> Managed;
+	undefined -> #{}
     end.
 
 %%%===================================================================

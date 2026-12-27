@@ -43,6 +43,9 @@
 %% for sasl2 inline resume
 -export([has_resume_data/2, post_resume_tasks/1]).
 
+%% for mod_egssd, to tell whose session it is
+-export([decode_id/1]).
+
 -include_lib("xmpp/include/xmpp.hrl").
 -include("logger.hrl").
 -include_lib("p1_utils/include/p1_queue.hrl").

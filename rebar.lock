@@ -33,7 +33,7 @@
  {<<"uuid">>,{pkg,<<"uuid_erl">>,<<"2.0.7">>},0},
  {<<"xmpp">>,
   {git,"https://github.com/adrasmussen/p1_xmpp",
-       {ref,"d51cf2daa1fb225203a35e882775643c0b913528"}},
+       {ref,"b0c411e912ea7a902a7adee5a80d8fe243e03f54"}},
   0},
  {<<"yconf">>,{pkg,<<"yconf">>,<<"1.0.23">>},0}]}.
 [
