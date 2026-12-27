@@ -5,14 +5,14 @@
 
 -define(HOST, <<"example.org">>).
 -define(PALWORLD, <<"palworld/games.example.org@EXAMPLE.ORG">>).
--define(WORLD0, <<"palworld/world0.example.org@EXAMPLE.ORG">>).
+-define(TERRARIA, <<"terraria/games.example.org@EXAMPLE.ORG">>).
 
 managed_resources_test_() ->
     {setup,
      fun() ->
 	     {ok, _} = application:ensure_all_started(stringprep),
 	     Validate = mod_egssd:mod_opt_type(managed_resources),
-	     Managed = Validate([{<<"PalWorld">>, ?PALWORLD}, {<<"palworld.world0">>, ?WORLD0}]),
+	     Managed = Validate([{<<"PalWorld">>, ?PALWORLD}, {<<"terraria">>, ?TERRARIA}]),
 	     meck:new(ejabberd_option, [no_link]),
 	     meck:expect(ejabberd_option, modules,
 			 fun(?HOST) -> [{mod_egssd, #{managed_resources => Managed}, 1}] end),
@@ -21,7 +21,8 @@ managed_resources_test_() ->
      end,
      fun(_) -> meck:unload([ejabberd_option, ejabberd_c2s]) end,
      [fun game/0,
-      fun nested_prefix/0,
+      fun other_game/0,
+      fun overlap/0,
       fun user/0,
       fun not_gssapi/0,
       fun unusable_resource/0,
@@ -32,23 +33,29 @@ managed_resources_test_() ->
 
 game() ->
     State = state(service, ?PALWORLD),
-    [?assert(may_bind(R, State)) || R <- [<<"palworld">>, <<"palworld.world1">>, <<"PALWORLD.a.b">>]],
-    [?assertNot(may_bind(R, State)) || R <- [<<"phone">>, <<"palworldish">>, <<"palworld-1">>, <<>>]].
+    [?assert(may_bind(R, State)) || R <- [<<"palworld">>, <<"palworld.world1">>, <<"palworldish">>, <<"PALWORLD-1">>]],
+    [?assertNot(may_bind(R, State)) || R <- [<<"phone">>, <<"palworl">>, <<"my-palworld">>, <<"terraria">>, <<>>]].
 
-nested_prefix() ->
-    [?assertNot(may_bind(R, state(service, ?PALWORLD))) || R <- [<<"palworld.world0">>, <<"palworld.world0.a">>]],
-    [?assert(may_bind(R, state(service, ?WORLD0))) || R <- [<<"palworld.world0">>, <<"palworld.world0.a">>]],
-    ?assertNot(may_bind(<<"palworld">>, state(service, ?WORLD0))).
+other_game() ->
+    ?assert(may_bind(<<"terraria.world0">>, state(service, ?TERRARIA))),
+    ?assertNot(may_bind(<<"palworld">>, state(service, ?TERRARIA))).
+
+overlap() ->
+    Validate = mod_egssd:mod_opt_type(managed_resources),
+    [?assertError({_, _, _}, Validate([{A, ?PALWORLD}, {B, ?TERRARIA}]))
+     || {A, B} <- [{<<"palworld">>, <<"PalWorld.world0">>}, {<<"palworld2">>, <<"palworld">>},
+		   {<<"palworld">>, <<"PALWORLD">>}]],
+    ?assertEqual(2, maps:size(Validate([{<<"palworld1">>, ?PALWORLD}, {<<"palworld2">>, ?TERRARIA}]))).
 
 user() -> only_others(state(self, <<"alice@EXAMPLE.ORG">>)).
 
 not_gssapi() -> only_others(state()).
 
 only_others(State) ->
-    [?assert(may_bind(R, State)) || R <- [<<"phone">>, <<"palworldish">>, <<"palworld-1">>, <<>>]],
+    [?assert(may_bind(R, State)) || R <- [<<"phone">>, <<"palworl">>, <<"my-palworld">>, <<>>]],
     %% The last one starts with a fullwidth letter, which resourceprep makes a p
     [?assertNot(may_bind(R, State)) || R <- [<<"palworld">>, <<"PalWorld">>, <<"palworld.x">>,
-					     <<"palworld.world0">>, <<"ｐalworld"/utf8>>]].
+					     <<"palworldish">>, <<"terraria">>, <<"ｐalworld"/utf8>>]].
 
 unusable_resource() ->
     ?assertMatch({_, {error, #stanza_error{reason = 'jid-malformed'}, _}},

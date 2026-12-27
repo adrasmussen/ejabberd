@@ -18,6 +18,8 @@
 -export([start/2, stop/1, reload/3, depends/2, mod_opt_type/1, mod_options/1, mod_doc/0]).
 %% For everyone who wants to use the functions in egssd
 -export([opts/1]).
+%% econf
+-export([format_error/1]).
 %% ejabberd_c2s, ejabberd_sql, and everyone who uses eldap_pool
 -export([sasl_fun/1, pgsql_opts/1, ldap_opts/2]).
 %% hooks
@@ -63,10 +65,24 @@ mod_opt_type(group_attr) -> econf:non_empty(econf:binary());
 mod_opt_type(member_attr) -> econf:non_empty(econf:binary());
 mod_opt_type(member_type) -> econf:enum([dn, name]);
 mod_opt_type(managed_resources) ->
-    econf:map(
-      econf:and_then(econf:non_empty(econf:resource()), fun string:casefold/1),
-      principal(),
-      [unique, {return, map}]).
+    econf:and_then(
+      econf:map(
+	econf:and_then(econf:non_empty(econf:resource()), fun string:casefold/1),
+	principal(),
+	[unique, {return, map}]),
+      fun(Managed) ->
+	      Prefixes = maps:keys(Managed),
+	      case [{A, B} || A <- Prefixes, B <- Prefixes, A /= B, starts_with(B, A)] of
+		  [] -> Managed;
+		  [{A, B} | _] ->
+		      econf:fail({external_module_error, ?MODULE, {prefix_overlap, A, B}})
+	      end
+      end).
+
+format_error({prefix_overlap, A, B}) ->
+    lists:flatten(
+      io_lib:format("Resources that start with '~ts' also start with '~ts', "
+		    "and can only have one principal", [B, A])).
 
 principal() -> econf:binary("^[^@]+@[^@]+$").
 
@@ -135,14 +151,14 @@ mod_doc() ->
 	    #{value => "dn | name",
 	      desc => ?T("What a group has for members. The default is 'name'.")}},
 	   {managed_resources,
-	    #{value => "{Resource: Principal}",
+	    #{value => "{Prefix: Principal}",
 	      desc => ?T("Resources that belong to services, such as game servers, "
 			 "that log in for our users: with GSSAPI as themselves, and "
 			 "with the JID of the user as the authorization identity. "
-			 "'palworld' stands for the resource 'palworld' and all that "
-			 "start with 'palworld.', in upper or lower case. If there is "
-			 "an entry for 'palworld.world0' as well, that one counts for "
-			 "'palworld.world0' and what is below it. Nobody but the "
+			 "'palworld' stands for every resource that starts with it, "
+			 "in upper or lower case, so for 'palworld.world0' and "
+			 "'palworldish' too. No entry can start with another one. "
+			 "Nobody but the "
 			 "principal can use these resources. The principal can act for "
 			 "every user that exists, but not with any other resource. "
 			 "The default is not to have any.")}}],
@@ -461,16 +477,15 @@ may_use(Resource, #{lserver := LServer} = State) ->
 	{_, _} -> false
     end.
 
+%% There is at most one, see mod_opt_type/1
 owner(Resource, Managed) ->
-    case Managed of
-	#{Resource := Principal} ->
-	    Principal;
-	#{} ->
-	    case string:split(Resource, <<".">>, trailing) of
-		[Parent, _] -> owner(Parent, Managed);
-		[_] -> none
-	    end
+    case [Principal || {Prefix, Principal} <- maps:to_list(Managed), starts_with(Resource, Prefix)] of
+	[Principal | _] -> Principal;
+	[] -> none
     end.
+
+starts_with(Text, Prefix) ->
+    binary:longest_common_prefix([Text, Prefix]) == byte_size(Prefix).
 
 managed_resources(Host) ->
     case mod_opts(Host) of
